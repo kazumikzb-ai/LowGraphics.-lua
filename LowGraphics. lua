@@ -1,0 +1,192 @@
+-- LowGraphicsMenuPlusMovable.lua
+-- LocalScript → StarterPlayer > StarterPlayerScripts
+-- Optimiza gráficos, detecta FPS bajos, guarda preferencia y el menú se puede mover.
+
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local Lighting = game:GetService("Lighting")
+local RunService = game:GetService("RunService")
+local DataStoreService = game:GetService("DataStoreService")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+-- ⚙️ Configuración general
+local FPS_THRESHOLD = 40
+local FPS_CHECK_INTERVAL = 5
+local DATASTORE_ENABLED = true
+
+-- 🗃️ DataStore
+local graphicsStore
+if DATASTORE_ENABLED then
+	pcall(function()
+		graphicsStore = DataStoreService:GetDataStore("GraphicsPreferenceStore")
+	end)
+end
+
+-- 📦 Variables
+local original = {
+	lighting = {
+		GlobalShadows = Lighting.GlobalShadows,
+		Brightness = Lighting.Brightness,
+		OutdoorAmbient = Lighting.OutdoorAmbient,
+		FogEnd = Lighting.FogEnd,
+		ClockTime = Lighting.ClockTime,
+	},
+}
+local modified = {}
+local effectClasses = {"ParticleEmitter","Trail","Beam","Smoke","Fire"}
+local currentMode = "Original"
+
+-- 🔧 Funciones seguras
+local function safeSet(obj, prop, value)
+	pcall(function() obj[prop] = value end)
+end
+
+local function applyLowGraphics()
+	currentMode = "Low"
+	safeSet(Lighting, "GlobalShadows", false)
+	safeSet(Lighting, "Brightness", 0.6)
+	safeSet(Lighting, "OutdoorAmbient", Color3.fromRGB(120,120,120))
+	safeSet(Lighting, "FogEnd", 1000)
+
+	for _, inst in pairs(workspace:GetDescendants()) do
+		for _, class in ipairs(effectClasses) do
+			if inst.ClassName == class then
+				if not modified[inst] then modified[inst] = {} end
+				if pcall(function() return inst.Enabled end) then
+					modified[inst].Enabled = inst.Enabled
+					inst.Enabled = false
+				end
+			end
+		end
+		if inst:IsA("BasePart") then
+			if not modified[inst] then modified[inst] = {} end
+			modified[inst].Material = inst.Material
+			inst.Material = Enum.Material.SmoothPlastic
+			safeSet(inst, "Reflectance", 0)
+		end
+	end
+
+	local camera = workspace.CurrentCamera
+	if camera then
+		for _, eff in pairs(camera:GetDescendants()) do
+			if eff:IsA("DepthOfFieldEffect") or eff:IsA("BloomEffect") or eff:IsA("BlurEffect") or eff:IsA("SunRaysEffect") then
+				if not modified[eff] then modified[eff] = {} end
+				modified[eff].Enabled = eff.Enabled
+				eff.Enabled = false
+			end
+		end
+	end
+	print("[LowGraphicsMenu] Low preset aplicado.")
+end
+
+local function applyMediumGraphics()
+	currentMode = "Medium"
+	safeSet(Lighting, "GlobalShadows", false)
+	safeSet(Lighting, "Brightness", 0.8)
+	safeSet(Lighting, "OutdoorAmbient", Color3.fromRGB(140,140,140))
+	safeSet(Lighting, "FogEnd", original.lighting.FogEnd or 5000)
+	print("[LowGraphicsMenu] Medium preset aplicado.")
+end
+
+local function restoreOriginals()
+	currentMode = "Original"
+	for k, v in pairs(original.lighting) do
+		safeSet(Lighting, k, v)
+	end
+	for inst, data in pairs(modified) do
+		pcall(function()
+			if data.Enabled ~= nil then inst.Enabled = data.Enabled end
+			if data.Material ~= nil and inst:IsA("BasePart") then inst.Material = data.Material end
+		end)
+	end
+	modified = {}
+	print("[LowGraphicsMenu] Original restaurado.")
+end
+
+-- 💾 Guardado de preferencia
+local function savePreference()
+	if graphicsStore and DATASTORE_ENABLED then
+		pcall(function()
+			graphicsStore:SetAsync(LocalPlayer.UserId, currentMode)
+		end)
+	end
+end
+
+local function loadPreference()
+	if graphicsStore and DATASTORE_ENABLED then
+		local ok, result = pcall(function()
+			return graphicsStore:GetAsync(LocalPlayer.UserId)
+		end)
+		if ok and result then
+			if result == "Low" then applyLowGraphics()
+			elseif result == "Medium" then applyMediumGraphics()
+			else restoreOriginals()
+			end
+			print("[LowGraphicsMenu] Preferencia cargada:", result)
+		end
+	end
+end
+
+-- 🧠 Detección automática de FPS
+task.spawn(function()
+	while task.wait(FPS_CHECK_INTERVAL) do
+		local frames = 0
+		local connection
+		connection = RunService.RenderStepped:Connect(function()
+			frames += 1
+		end)
+		task.wait(1)
+		connection:Disconnect()
+		if frames < FPS_THRESHOLD and currentMode ~= "Low" then
+			print("[LowGraphicsMenu] FPS bajos ("..frames.."), aplicando modo Low.")
+			applyLowGraphics()
+			savePreference()
+		end
+	end
+end)
+
+-- 🎛️ GUI movible
+local screen = Instance.new("ScreenGui", PlayerGui)
+screen.Name = "GraphicsMenu"
+screen.ResetOnSpawn = false
+
+local frame = Instance.new("Frame", screen)
+frame.Size = UDim2.new(0,240,0,140)
+frame.Position = UDim2.new(0,10,0,10)
+frame.BackgroundColor3 = Color3.fromRGB(30,30,30)
+frame.BackgroundTransparency = 0.2
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Draggable = true -- 💥 Hace que la ventana se pueda mover
+
+local title = Instance.new("TextLabel", frame)
+title.Size = UDim2.new(1,0,0,30)
+title.BackgroundTransparency = 1
+title.Text = "Graphics Presets"
+title.TextColor3 = Color3.new(1,1,1)
+title.Font = Enum.Font.SourceSansBold
+title.TextSize = 18
+
+local function makeButton(text, posY, onClick)
+	local btn = Instance.new("TextButton", frame)
+	btn.Size = UDim2.new(1,-20,0,28)
+	btn.Position = UDim2.new(0,10,0,posY)
+	btn.BackgroundColor3 = Color3.fromRGB(50,50,50)
+	btn.TextColor3 = Color3.new(1,1,1)
+	btn.Font = Enum.Font.SourceSans
+	btn.TextSize = 16
+	btn.Text = text
+	btn.MouseButton1Click:Connect(function()
+		onClick()
+		savePreference()
+	end)
+end
+
+makeButton("Low (máx. rendimiento)", 36, applyLowGraphics)
+makeButton("Medium (equilibrado)", 72, applyMediumGraphics)
+makeButton("Restaurar (original)", 108, restoreOriginals)
+
+-- 🔄 Cargar preferencia al iniciar
+loadPreference()
